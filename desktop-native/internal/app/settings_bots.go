@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/yetone/alma/desktop-native/internal/api"
@@ -40,6 +41,12 @@ type botsSettingsState struct {
 	soulOf         string // the bot whose SOUL.md soulDraft was read from
 	editPicker     botAvatarPickerState
 	editPickerOpen bool
+
+	// Live avatar preview (botsAvatarPreview)
+	previewMood     botMood
+	previewCycle    bool
+	previewCycleIdx int
+	previewCycleAt  time.Time
 
 	// The selected bot's Routines and Memory (bots_routines.go,
 	// bots_memory.go): a fresh state each when another bot is picked.
@@ -1019,6 +1026,93 @@ func botRosterSub(runs string, b api.BotProfile) string {
 	return strings.Join(parts, " · ")
 }
 
+// botsAvatarPreview renders a large live preview of the selected bot's avatar
+// with buttons to trigger every mood and one-shot gesture via botAvatarLive.
+func (a *App) botsAvatarPreview(c *ui.Context, p *theme.Palette, st *botsSettingsState, bot *api.BotProfile) {
+	moods := []struct {
+		m     botMood
+		label string
+	}{
+		{botMoodIdle, "idle"},
+		{botMoodThinking, "thinking"},
+		{botMoodNotify, "notify"},
+		{botMoodError, "error"},
+		{botMoodSleep, "sleep"},
+		{botMoodListen, "listen"},
+		{botMoodWork, "work"},
+		{botMoodSpeak, "speak"},
+	}
+	gestures := []struct {
+		g     botGesture
+		label string
+	}{
+		{botGestureNod, "nod"},
+		{botGestureShake, "shake"},
+		{botGestureHop, "hop"},
+		{botGestureLaugh, "laugh"},
+		{botGestureStretch, "stretch"},
+		{botGesturePeek, "peek"},
+	}
+	const (
+		previewSize = 72
+		previewSlot = "settings-preview"
+		cycleEvery  = 1400 * time.Millisecond
+	)
+	if st.previewCycle {
+		now := time.Now()
+		if st.previewCycleAt.IsZero() {
+			st.previewCycleAt = now
+		}
+		if elapsed := now.Sub(st.previewCycleAt); elapsed >= cycleEvery {
+			st.previewCycleIdx = (st.previewCycleIdx + 1) % len(moods)
+			st.previewMood = moods[st.previewCycleIdx].m
+			st.previewCycleAt = now
+		}
+		c.After(cycleEvery - now.Sub(st.previewCycleAt))
+	}
+	av := st.editAvatar
+	sBlock(c, p, func() {
+		ui.Row(c.Key("av-preview")).Padding(12).Gap(14).AlignItems(ui.Center).
+			Background(p.Muted).Border(1, p.Border).Radius(radiusMd).Children(func() {
+			botAvatarLive(c.Key("preview-av"), p, &av, st.editColor, bot.Slug, previewSize, st.previewMood, previewSlot, true)
+			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(6).Children(func() {
+				ui.Row(c).Gap(4).Wrap().AlignItems(ui.Center).Children(func() {
+					ui.Text(c, "Mood").FontSize(textXs).LineHeight(lhXs).TextColor(p.MutedForeground).Margin(0, 4, 0, 0)
+					for i, item := range moods {
+						kind := btnOutline
+						if st.previewMood == item.m {
+							kind = btnPrimary
+						}
+						if sButton(c.Key("mood-"+item.label), p, kind, item.label, false).Clicked() {
+							st.previewCycle = false
+							st.previewCycleIdx = i
+							st.previewMood = item.m
+						}
+					}
+					cycleLabel := "Auto"
+					cycleKind := btnGhost
+					if st.previewCycle {
+						cycleLabel = "Stop"
+						cycleKind = btnPrimary
+					}
+					if sButton(c.Key("mood-auto"), p, cycleKind, cycleLabel, false).Clicked() {
+						st.previewCycle = !st.previewCycle
+						st.previewCycleAt = time.Now()
+					}
+				})
+				ui.Row(c).Gap(4).Wrap().AlignItems(ui.Center).Children(func() {
+					ui.Text(c, "Gesture").FontSize(textXs).LineHeight(lhXs).TextColor(p.MutedForeground).Margin(0, 4, 0, 0)
+					for _, item := range gestures {
+						if sButton(c.Key("gest-"+item.label), p, btnOutline, item.label, false).Clicked() {
+							botAvatarTriggerPreviewGesture(bot.Slug, previewSize, previewSlot, item.g, time.Now())
+						}
+					}
+				})
+			})
+		})
+	})
+}
+
 // botsAvatarRow shows the face and opens the picker under itself.
 func (a *App) botsAvatarRow(c *ui.Context, p *theme.Palette, key string, open *bool, ps *botAvatarPickerState, avatar, color *string, seed string) {
 	T := i18n.T
@@ -1106,6 +1200,7 @@ func (a *App) botsProfile(c *ui.Context, p *theme.Palette, st *botsSettingsState
 			a.openBotDM(bot.ID)
 		}
 	}, func() {
+		a.botsAvatarPreview(c, p, st, bot)
 		a.botsAvatarRow(c.Key("av"), p, "ed-picker-"+bot.ID, &st.editPickerOpen, &st.editPicker, &st.editAvatar, &st.editColor, bot.Slug)
 		name := T("settings.bots.name", "Name")
 		sRow(c.Key("name"), p, name, "", func() {

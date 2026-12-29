@@ -580,6 +580,18 @@ var (
 	botAnims  = map[string]*botAvatarAnim{}
 )
 
+// botAvatarTriggerPreviewGesture starts a one-shot gesture on the live
+// avatar drawn under seed/size/slot.
+func botAvatarTriggerPreviewGesture(seed string, size float32, slot string, g botGesture, now time.Time) {
+	key := seed + "|" + strconv.Itoa(int(size*4)) + "|" + slot
+	botAnimMu.Lock()
+	defer botAnimMu.Unlock()
+	if an := botAnims[key]; an != nil {
+		an.gesture = g
+		an.gestureSince = now
+	}
+}
+
 // botAvatarAnimFor returns the state of the avatar drawn under key, its
 // mood set at now: a change starts a morph from where it was.
 func botAvatarAnimFor(key string, mood botMood, shape int, now time.Time, still bool) *botAvatarAnim {

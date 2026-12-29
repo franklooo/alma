@@ -84,13 +84,8 @@ func (a *App) botTitled(threadID string) *api.BotProfile {
 	return nil
 }
 
-// botTitleFace is a bot's face beside its name in a title. At rest whatever
-// the bot is doing: its row in the sidebar and the chat itself say that.
-func botTitleFace(c *ui.Context, p *theme.Palette, bot *api.BotProfile, size float32, slot string) ui.Element {
-	mood := botMoodIdle
-	if !bot.Enabled {
-		mood = botMoodSleep
-	}
+// botTitleFace is a bot's face beside its name in a title.
+func botTitleFace(c *ui.Context, p *theme.Palette, bot *api.BotProfile, size float32, slot string, mood botMood) ui.Element {
 	return botAvatarLive(c.Key("title-face"), p, bot.Avatar, bot.Color, bot.Slug, size, mood, slot, true)
 }
 

@@ -23,6 +23,9 @@ import (
 //     the eyes look up at it.
 //   - error: the body becomes an exclamation mark that shakes, then stays.
 //   - sleep: the body shrinks to a small dot bobbing slowly.
+//   - listen: the body breathes attentively and the eyes look up toward you.
+//   - work: the body bobs subtly while the eyes scan left and right.
+//   - speak: the body pulses softly with a speech cadence.
 //
 // Everything is in the 32×32 space the shapes are drawn in.
 
@@ -34,7 +37,38 @@ const (
 	botMoodNotify
 	botMoodError
 	botMoodSleep
+	botMoodListen
+	botMoodWork
+	botMoodSpeak
 )
+
+// botGesture is a one-shot animation layered on top of a bot's current pose.
+type botGesture uint8
+
+const (
+	botGestureNone botGesture = iota
+	botGestureNod
+	botGestureShake
+	botGestureHop
+	botGestureLaugh
+	botGestureStretch
+	botGesturePeek
+)
+
+func (g botGesture) duration() time.Duration {
+	switch g {
+	case botGestureNod, botGestureShake:
+		return 550 * time.Millisecond
+	case botGestureHop:
+		return 500 * time.Millisecond
+	case botGestureLaugh:
+		return 700 * time.Millisecond
+	case botGestureStretch, botGesturePeek:
+		return 800 * time.Millisecond
+	default:
+		return 0
+	}
+}
 
 const (
 	botProfileN = 72
@@ -348,11 +382,97 @@ func botMoodPose(mood botMood, shape int, t float32, still bool) botPose {
 			t = min(t, botSleepBob)
 			ps.cy = 0.06*botBlobR + float32(math.Sin(float64(t)*2*math.Pi/1.8))*0.14*botBlobR
 		}
+	case botMoodListen:
+		ps.r = botShapeProfile[shape]
+		ps.eyes = 1
+		ps.gy = -0.35
+		if !still {
+			pulse := 1 + 0.045*float32(math.Sin(float64(t)*2*math.Pi/1.4))
+			for k := range ps.r {
+				ps.r[k] *= pulse
+			}
+			ps.cy = -0.25 * float32(math.Sin(float64(t)*2*math.Pi/1.4))
+		}
+	case botMoodWork:
+		ps.r = botShapeProfile[shape]
+		ps.eyes = 1
+		if !still {
+			ps.gx = 1.05 * float32(math.Sin(float64(t)*2*math.Pi/1.8))
+			ps.gy = 0.65 + 0.15*float32(math.Cos(float64(t)*2*math.Pi/0.9))
+			ps.cy = 0.35 * float32(math.Sin(float64(t)*2*math.Pi/0.9))
+		} else {
+			ps.gy = 0.65
+		}
+	case botMoodSpeak:
+		ps.r = botShapeProfile[shape]
+		ps.eyes = 1
+		if !still {
+			// Two-frequency cadence so the body pulses like speech, not a metronome.
+			env := float32(0.5 + 0.5*math.Sin(float64(t)*2*math.Pi*2.3)*math.Cos(float64(t)*2*math.Pi*0.7))
+			scale := 1 + 0.07*env
+			for k := range ps.r {
+				ps.r[k] *= scale
+			}
+			ps.cy = -0.45 * env
+		}
 	default:
 		ps.r = botShapeProfile[shape]
 		ps.eyes = 1
 	}
 	return ps
+}
+
+// applyBotGesture layers a one-shot gesture offset onto ps at elapsed time t.
+// Returns whether the gesture is still active and an optional expression override
+// (-1 means keep the bot's own expression).
+func applyBotGesture(ps *botPose, g botGesture, t time.Duration, still bool) (active bool, exprOverride int) {
+	exprOverride = -1
+	if g == botGestureNone || still {
+		return false, -1
+	}
+	dur := g.duration()
+	if t < 0 || t >= dur {
+		return false, -1
+	}
+	p := float64(t) / float64(dur)
+	env := float32(math.Sin(p * math.Pi))
+	switch g {
+	case botGestureNod:
+		dy := float32(math.Sin(p*2*math.Pi*2)) * 1.4 * env
+		ps.cy += dy
+		ps.gy += dy * 0.55
+	case botGestureShake:
+		dx := float32(math.Sin(p*2*math.Pi*2.5)) * 1.6 * env
+		ps.cx += dx
+		ps.gx += dx * 0.45
+	case botGestureHop:
+		lift := float32(math.Abs(math.Sin(p*math.Pi))) * 2.6
+		ps.cy -= lift
+		squash := 1 + 0.08*float32(math.Sin(p*2*math.Pi))
+		for k := range ps.r {
+			ps.r[k] *= squash
+		}
+	case botGestureLaugh:
+		jiggle := float32(math.Sin(p*2*math.Pi*4)) * 0.75 * env
+		ps.cy += jiggle
+		ps.cx += float32(math.Cos(p*2*math.Pi*3)) * 0.35 * env
+		exprOverride = 1 // happy
+	case botGestureStretch:
+		s := float32(math.Sin(p * math.Pi))
+		for k := range ps.r {
+			a := botProfileAngle(k)
+			sy := float32(math.Sin(a))
+			// Elongate vertically, narrow slightly horizontally.
+			ps.r[k] *= 1 + s*(0.14*sy*sy-0.06*(1-sy*sy))
+		}
+		ps.cy -= 0.6 * s
+	case botGesturePeek:
+		lean := float32(math.Sin(p*math.Pi)) * 2.2
+		ps.cx += lean
+		ps.gx -= lean * 0.5
+		ps.gy -= 0.25 * env
+	}
+	return true, exprOverride
 }
 
 // cutBotNotch pulls the profile in where its rays enter the circle at
@@ -411,10 +531,33 @@ type botAvatarAnim struct {
 	since    time.Time
 	from     botPose
 	morphing bool
+	// One-shot gesture layered over the current pose.
+	gesture      botGesture
+	gestureSince time.Time
 	// The eyes' gaze, eased toward the pointer.
 	gx, gy float32
 	gazeAt time.Time
 	seen   time.Time
+}
+
+// botTransitionGesture picks a natural one-shot gesture for a mood change.
+func botTransitionGesture(prev, next botMood) botGesture {
+	switch {
+	case next == botMoodError:
+		return botGestureShake
+	case next == botMoodNotify:
+		return botGesturePeek
+	case prev == botMoodSleep && next == botMoodIdle:
+		return botGestureStretch
+	case prev == botMoodIdle && next == botMoodListen:
+		return botGestureHop
+	case prev == botMoodNotify && next == botMoodIdle:
+		return botGestureLaugh
+	case next == botMoodIdle && (prev == botMoodThinking || prev == botMoodWork || prev == botMoodSpeak):
+		return botGestureNod
+	default:
+		return botGestureNone
+	}
 }
 
 // pose is the avatar's pose at now: the mood's, morphing from the pose it
@@ -456,9 +599,16 @@ func botAvatarAnimFor(key string, mood botMood, shape int, now time.Time, still 
 	}
 	an.seen = now
 	if an.mood != mood || an.shape != shape {
+		prev := an.mood
 		from, _ := an.pose(now, still)
 		an.from, an.morphing = from, true
 		an.mood, an.shape, an.since = mood, shape, now
+		if !still {
+			if g := botTransitionGesture(prev, mood); g != botGestureNone {
+				an.gesture = g
+				an.gestureSince = now
+			}
+		}
 	}
 	return an
 }
@@ -620,6 +770,10 @@ func botAvatarLiveSpec(c *ui.Context, p *theme.Palette, spec botAvatarSpec, body
 		now := pt.Now()
 		an := botAvatarAnimFor(key, mood, spec.shapeIdx, now, still)
 		ps, morphing := an.pose(now, still)
+		gestureActive, exprOverride := applyBotGesture(&ps, an.gesture, now.Sub(an.gestureSince), still)
+		if !gestureActive && an.gesture != botGestureNone {
+			an.gesture = botGestureNone
+		}
 		s := r.W / 32
 		ox, oy := r.X, r.Y
 
@@ -656,9 +810,9 @@ func botAvatarLiveSpec(c *ui.Context, p *theme.Palette, spec botAvatarSpec, body
 		}
 		if !still {
 			switch {
-			case morphing:
+			case morphing || gestureActive:
 				pt.AnimationFrame()
-			case mood == botMoodThinking:
+			case mood == botMoodThinking, mood == botMoodListen, mood == botMoodWork, mood == botMoodSpeak:
 				pt.AnimationFrameRate(30)
 			case mood == botMoodSleep && now.Sub(an.since).Seconds() < botSleepBob:
 				pt.AnimationFrameRate(30)
@@ -677,7 +831,7 @@ func botAvatarLiveSpec(c *ui.Context, p *theme.Palette, spec botAvatarSpec, body
 			fill = body.Mix(ui.RGBA(rimCol.R, rimCol.G, rimCol.B, 1), (1-ps.eyes)*botRimInk)
 		}
 		bodyCol := fill.Mix(danger, ps.danger)
-		if mood == botMoodIdle && !morphing {
+		if mood == botMoodIdle && !morphing && !gestureActive {
 			shapePath(&path, spec.shapeIdx, ox, oy, s)
 		} else {
 			profilePath(&path, &ps, ox, oy, s)
@@ -688,7 +842,9 @@ func botAvatarLiveSpec(c *ui.Context, p *theme.Palette, spec botAvatarSpec, body
 		}
 		if ps.eyes > 0.02 {
 			ei := spec.exprIdx
-			if blink {
+			if exprOverride >= 0 {
+				ei = exprOverride
+			} else if blink {
 				ei = botAvatarBlinkIdx
 			}
 			drawBotEyes(pt, &path, spec.shapeIdx, ei, gx, gy, ox, oy, s, eyeCol.Alpha(ps.eyes))

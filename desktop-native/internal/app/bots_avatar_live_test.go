@@ -155,3 +155,67 @@ func TestBotSleepLiesStill(t *testing.T) {
 		t.Fatal("asleep it does not lie where its breaths ended")
 	}
 }
+
+func TestBotNewMoodsAndGestures(t *testing.T) {
+	// listen / work / speak produce valid animated poses.
+	for _, m := range []botMood{botMoodListen, botMoodWork, botMoodSpeak} {
+		p0 := botMoodPose(m, 0, 0.25, false)
+		still := botMoodPose(m, 0, 0.25, true)
+		if p0.eyes != 1 || still.eyes != 1 {
+			t.Fatalf("mood %d: expected visible eyes", m)
+		}
+		if p0.cy == still.cy && p0.gx == still.gx && p0.r[0] == still.r[0] {
+			t.Fatalf("mood %d: did not animate vs reduced motion", m)
+		}
+	}
+
+	// One-shot gestures move the pose while active and settle after duration.
+	for _, g := range []botGesture{botGestureNod, botGestureShake, botGestureHop, botGestureLaugh, botGestureStretch, botGesturePeek} {
+		base := botMoodPose(botMoodIdle, 0, 0, false)
+		ps := base
+		active, expr := applyBotGesture(&ps, g, g.duration()/4, false)
+		if !active {
+			t.Fatalf("gesture %d: expected active at 1/4 duration", g)
+		}
+		if g == botGestureLaugh && expr != 1 {
+			t.Fatalf("laugh gesture: expected happy expr override 1, got %d", expr)
+		}
+		if ps.cx == base.cx && ps.cy == base.cy && ps.r[0] == base.r[0] {
+			t.Fatalf("gesture %d: pose did not move", g)
+		}
+
+		after := base
+		if active, _ := applyBotGesture(&after, g, g.duration(), false); active {
+			t.Fatalf("gesture %d: still active at full duration", g)
+		}
+		still := base
+		if active, _ := applyBotGesture(&still, g, g.duration()/4, true); active {
+			t.Fatalf("gesture %d: active under reduced motion", g)
+		}
+	}
+
+	// Returning from thinking/work/speak to idle triggers a one-shot nod gesture,
+	// and the remaining gestures trigger on their natural mood transitions.
+	now := botTestTime()
+	an := botAvatarAnimFor("auto-nod-test", botMoodSpeak, 0, now, false)
+	an = botAvatarAnimFor("auto-nod-test", botMoodIdle, 0, now.Add(sec(0.5)), false)
+	if an.gesture != botGestureNod {
+		t.Fatalf("speak->idle: expected auto nod gesture, got %d", an.gesture)
+	}
+	cases := []struct {
+		prev, next botMood
+		want       botGesture
+	}{
+		{botMoodIdle, botMoodError, botGestureShake},
+		{botMoodIdle, botMoodNotify, botGesturePeek},
+		{botMoodSleep, botMoodIdle, botGestureStretch},
+		{botMoodIdle, botMoodListen, botGestureHop},
+		{botMoodNotify, botMoodIdle, botGestureLaugh},
+		{botMoodWork, botMoodIdle, botGestureNod},
+	}
+	for _, tc := range cases {
+		if got := botTransitionGesture(tc.prev, tc.next); got != tc.want {
+			t.Fatalf("transition %d->%d: got gesture %d, want %d", tc.prev, tc.next, got, tc.want)
+		}
+	}
+}
